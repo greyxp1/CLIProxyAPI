@@ -1124,7 +1124,9 @@ func (m *Manager) availableAuthsForRouteModelForRequest(ctx context.Context, aut
 			claudeCooldown, claudeSignals := claudeCooldownMetadataForAuths(ctx, auths, func(candidate *Auth) string {
 				return m.selectionModelForAuth(candidate, routeModel)
 			}, now, clientHeaders...)
-			return nil, newModelCooldownErrorForCandidates(routeModel, providerForError, resetIn, lastCandidateErr, claudeCooldown, claudeSignals)
+			cooldownErr := newModelCooldownErrorForCandidates(routeModel, providerForError, resetIn, lastCandidateErr, claudeCooldown, claudeSignals)
+			cooldownErr.usageLimit = allCredentialQuotaActive(auths, now)
+			return nil, cooldownErr
 		}
 		if unauthorizedCount == len(auths) && len(auths) > 0 {
 			terminalCause := latestUnauthorizedCandidateError(auths)
@@ -1240,14 +1242,9 @@ func restoreModelCooldownErrorModel(err error, requestedModel string) error {
 	if !errors.As(err, &cooldownErr) || cooldownErr == nil || cooldownErr.model != "" {
 		return err
 	}
-	return newModelCooldownErrorForCandidates(
-		requestedModel,
-		cooldownErr.provider,
-		cooldownErr.resetIn,
-		cooldownErr.cause,
-		cooldownErr.claudeCooldown,
-		cooldownErr.claudeSignals,
-	)
+	restored := *cooldownErr
+	restored.model = requestedModel
+	return &restored
 }
 
 func latestUnauthorizedCandidateError(auths []*Auth) error {
@@ -2825,6 +2822,9 @@ func (m *Manager) pickNextLegacy(ctx context.Context, provider, model string, op
 		}
 		selected, errPick = selector.Pick(selectorCtx, provider, selectionArgForSelector(selector, model), opts, selectorAuths)
 		if errPick != nil {
+			m.mu.RLock()
+			errPick = markQuotaPressureUsageLimit(ctx, selector, errPick, candidates, model, time.Now())
+			m.mu.RUnlock()
 			if isAuthNotFoundError(errPick) && !isUnboundKeepaliveError(errPick) {
 				if errAvailable != nil {
 					errPick = errAvailable
@@ -3363,6 +3363,9 @@ func (m *Manager) pickNextMixedLegacy(ctx context.Context, providers []string, m
 		}
 		selected, errPick = selector.Pick(selectorCtx, "mixed", selectionArgForSelector(selector, model), opts, selectorAuths)
 		if errPick != nil {
+			m.mu.RLock()
+			errPick = markQuotaPressureUsageLimit(ctx, selector, errPick, candidates, model, time.Now())
+			m.mu.RUnlock()
 			if isAuthNotFoundError(errPick) && !isUnboundKeepaliveError(errPick) {
 				if errAvailable != nil {
 					errPick = errAvailable

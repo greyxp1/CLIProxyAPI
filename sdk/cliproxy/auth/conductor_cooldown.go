@@ -1776,6 +1776,11 @@ func dedupeStrings(values []string) []string {
 
 // ResetQuota clears quota/cooldown state for an auth and resumes registry routing.
 func (m *Manager) ResetQuota(ctx context.Context, authID string) (*Auth, []string, error) {
+	return m.resetQuota(ctx, authID, nil)
+}
+
+// resetQuota resets only when allow, if set, accepts the auth under its mutation lock.
+func (m *Manager) resetQuota(ctx context.Context, authID string, allow func(*Auth, time.Time) bool) (*Auth, []string, error) {
 	if m == nil {
 		return nil, nil, nil
 	}
@@ -1794,7 +1799,7 @@ func (m *Manager) ResetQuota(ctx context.Context, authID string) (*Auth, []strin
 	defer releaseMutation()
 	m.mu.Lock()
 	auth, ok := m.auths[authID]
-	if !ok || auth == nil {
+	if !ok || auth == nil || allow != nil && !allow(auth, now) {
 		m.mu.Unlock()
 		return nil, nil, nil
 	}

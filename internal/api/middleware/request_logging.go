@@ -465,6 +465,9 @@ func captureRequestInfoBody(c *gin.Context, info *RequestInfo) error {
 	return nil
 }
 
+// DecodeCapturedBody lets the pool's prompt log reuse this bounded decoder.
+var DecodeCapturedBody = decodeCapturedRequestBodyForLogWithLimit
+
 func decodeCapturedRequestBodyForLogWithLimit(raw []byte, encoding string, limit int64) []byte {
 	if len(raw) == 0 || limit <= 0 {
 		return raw

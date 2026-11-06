@@ -34,6 +34,8 @@ type websocketTimelineLog struct {
 
 	currentPart       io.WriteCloser
 	currentPartHasLog bool
+
+	tap func(eventType string, payload []byte)
 }
 
 func newWebsocketTimelineLog(enabled bool, source *requestlogging.FileBodySource) *websocketTimelineLog {
@@ -92,7 +94,13 @@ func (l *websocketTimelineLog) beginRequestLocked() {
 }
 
 func (l *websocketTimelineLog) Append(eventType string, payload []byte, timestamp time.Time) {
-	if l == nil || !l.enabled {
+	if l == nil {
+		return
+	}
+	if l.tap != nil {
+		l.tap(eventType, payload)
+	}
+	if !l.enabled {
 		return
 	}
 	l.mu.Lock()

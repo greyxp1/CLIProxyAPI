@@ -110,6 +110,7 @@ func bindOAuthSessionTarget(c *gin.Context, state string, respPayload gin.H) (oa
 func (h *Handler) RequestAnthropicToken(c *gin.Context) {
 	ctx := context.Background()
 	ctx = PopulateAuthContext(ctx, c)
+	trackOutcome := oauthSessionProviderFromContext(c) != ""
 
 	fmt.Println("Initializing Claude authentication...")
 
@@ -257,7 +258,7 @@ func (h *Handler) RequestAnthropicToken(c *gin.Context) {
 			Storage:  tokenStorage,
 			Metadata: metadata,
 		}
-		savedPath, okSaved := h.commitAndCompleteBuiltinOAuthSession(ctx, state, "anthropic", sessionProxyURL, record, "Failed to save authentication tokens", false)
+		savedPath, okSaved := h.commitAndCompleteBuiltinOAuthSession(ctx, state, "anthropic", sessionProxyURL, record, "Failed to save authentication tokens", trackOutcome)
 		if !okSaved {
 			return
 		}
@@ -764,6 +765,7 @@ func (h *Handler) RequestAntigravityToken(c *gin.Context) {
 func (h *Handler) requestAntigravityToken(c *gin.Context, v8Login bool) {
 	ctx := context.Background()
 	ctx = PopulateAuthContext(ctx, c)
+	trackOutcome := oauthSessionProviderFromContext(c) != ""
 
 	fmt.Println("Initializing Antigravity authentication...")
 
@@ -975,7 +977,7 @@ func (h *Handler) requestAntigravityToken(c *gin.Context, v8Login bool) {
 			Label:    label,
 			Metadata: metadata,
 		}
-		savedPath, okSaved := h.commitAndCompleteBuiltinOAuthSession(ctx, state, "antigravity", sessionProxyURL, record, "Failed to save token to file", false)
+		savedPath, okSaved := h.commitAndCompleteBuiltinOAuthSession(ctx, state, "antigravity", sessionProxyURL, record, "Failed to save token to file", trackOutcome)
 		if !okSaved {
 			return
 		}

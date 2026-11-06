@@ -57,6 +57,7 @@ type configCommit struct {
 }
 
 type routingRuntimeState struct {
+	quotas                        *coreauth.QuotaStore
 	strategy                      string
 	sessionAffinity               bool
 	sessionAffinityTTL            time.Duration
@@ -66,7 +67,8 @@ type routingRuntimeState struct {
 }
 
 func (s routingRuntimeState) sameSelectorConfigExceptRebindOnModels(other routingRuntimeState) bool {
-	return s.strategy == other.strategy &&
+	return s.quotas == other.quotas &&
+		s.strategy == other.strategy &&
 		s.sessionAffinity == other.sessionAffinity &&
 		s.sessionAffinityTTL == other.sessionAffinityTTL &&
 		s.sessionAffinitySubagents == other.sessionAffinitySubagents &&
@@ -90,6 +92,8 @@ func normalizedRoutingRuntimeState(cfg *config.Config) routingRuntimeState {
 	}
 
 	switch strings.ToLower(strings.TrimSpace(cfg.Routing.Strategy)) {
+	case "quota-pressure":
+		state.strategy = "quota-pressure"
 	case "weighted-round-robin", "weightedroundrobin", "wrr":
 		state.strategy = "weighted-round-robin"
 	case "fill-first", "fillfirst", "ff":
@@ -126,6 +130,8 @@ func newRoutingSelector(state routingRuntimeState) coreauth.Selector {
 func newRoutingSelectorWithExisting(state routingRuntimeState, existing coreauth.Selector) coreauth.Selector {
 	var selector coreauth.Selector
 	switch state.strategy {
+	case "quota-pressure":
+		selector = &coreauth.QuotaPressureSelector{Quotas: state.quotas, Fallback: &coreauth.RoundRobinSelector{}}
 	case "weighted-round-robin":
 		if existingWeighted := coreauth.UnwrapWeightedRoundRobinSelector(existing); existingWeighted != nil {
 			selector = existingWeighted
@@ -299,6 +305,9 @@ func (s *Service) applyManagerConfig(ctx context.Context, commit configCommit) b
 		return false
 	}
 	routingState := normalizedRoutingRuntimeState(commit.cfg)
+	if s.pool != nil {
+		routingState.quotas = s.pool.Quotas()
+	}
 	if s.appliedRoutingState == nil || !s.appliedRoutingState.equal(routingState) {
 		if s.appliedRoutingState != nil &&
 			routingState.sessionAffinity &&

@@ -28,6 +28,7 @@ import (
 	translatorcommon "github.com/router-for-me/CLIProxyAPI/v8/internal/translator/common"
 	sdkaccess "github.com/router-for-me/CLIProxyAPI/v8/sdk/access"
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/api/handlers"
+	coreauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/usage"
 )
 
@@ -1445,7 +1446,7 @@ func responsesStreamErrorText(errMsg *interfaces.ErrorMessage, status int) strin
 		}
 		data, errMarshal := json.Marshal(out)
 		if errMarshal == nil {
-			return string(data)
+			return reconcileResponsesStreamErrorRetryAfter(data, errMsg)
 		}
 	}
 
@@ -1455,6 +1456,21 @@ func responsesStreamErrorText(errMsg *interfaces.ErrorMessage, status int) strin
 		return string(data)
 	}
 	return http.StatusText(status)
+}
+
+// reconcileResponsesStreamErrorRetryAfter replaces the single-credential retry-after hints copied
+// into error.headers with the pool's decision, as the websocket path does. Codex sleeps for the
+// nested hint, so a stale one stalls the turn while another credential could serve it.
+func reconcileResponsesStreamErrorRetryAfter(data []byte, errMsg *interfaces.ErrorMessage) string {
+	if !coreauth.HasTrustedRetryDeadline(errMsg.Error) {
+		return string(data)
+	}
+	doc := ojson.NewDoc(data)
+	errObj := ojson.GetBytesNoCopy(data, "error")
+	if errReconcile := reconcileResponsesWebsocketErrorRetryAfterDoc(doc, []byte(errObj.Raw), coreauth.SafeResponseHeaders(errMsg.Error)); errReconcile != nil {
+		return string(data)
+	}
+	return doc.String()
 }
 
 type responsesStreamSanitizedError struct {
