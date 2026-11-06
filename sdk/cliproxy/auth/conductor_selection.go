@@ -912,7 +912,9 @@ func (m *Manager) availableAuthsForRouteModelForRequest(ctx context.Context, aut
 			claudeCooldown, claudeSignals := claudeCooldownMetadataForAuths(ctx, auths, func(candidate *Auth) string {
 				return m.selectionModelForAuth(candidate, routeModel)
 			}, now, clientHeaders...)
-			return nil, newModelCooldownErrorForCandidates(routeModel, providerForError, resetIn, lastCandidateErr, claudeCooldown, claudeSignals)
+			cooldownErr := newModelCooldownErrorForCandidates(routeModel, providerForError, resetIn, lastCandidateErr, claudeCooldown, claudeSignals)
+			cooldownErr.usageLimit = allCredentialQuotaActive(auths, now)
+			return nil, cooldownErr
 		}
 		if unauthorizedCount == len(auths) && len(auths) > 0 {
 			terminalCause := latestUnauthorizedCandidateError(auths)
@@ -943,8 +945,9 @@ func (m *Manager) availableAuthsForSelector(ctx context.Context, selector Select
 		// scheduler predicate does, including when only a lower tier has weight.
 		auths = positiveWeightAuths(auths)
 	}
+	_, quotaPressure := selector.(*QuotaPressureSelector)
 
-	if !sessionAffinity && !schedulerAcross {
+	if !sessionAffinity && !schedulerAcross && !quotaPressure {
 		priorityAuths, err = m.availableAuthsForRouteModelForRequest(ctx, auths, provider, routeModel, now, false, clientHeaders...)
 		if err != nil {
 			return nil, nil, err
@@ -967,7 +970,7 @@ func (m *Manager) availableAuthsForSelector(ctx context.Context, selector Select
 		priorityAuths = highestPriorityAuths(allAuths)
 	}
 
-	if sessionAffinity {
+	if sessionAffinity || quotaPressure {
 		selectorAuths = allAuths
 	} else {
 		selectorAuths = highestPriorityAuths(allAuths)
@@ -985,7 +988,9 @@ func selectionArgForSelector(selector Selector, routeModel string) string {
 func selectorContextForAvailableAuths(ctx context.Context, selector Selector, routeModel string) context.Context {
 	ctx = withWeightedSelectorStateModel(ctx, selector, routeModel)
 	if !isBuiltInSelector(selector) {
-		if _, sessionAffinity := selector.(*SessionAffinitySelector); !sessionAffinity {
+		_, sessionAffinity := selector.(*SessionAffinitySelector)
+		_, quotaPressure := selector.(*QuotaPressureSelector)
+		if !sessionAffinity && !quotaPressure {
 			return ctx
 		}
 	}
@@ -1027,14 +1032,9 @@ func restoreModelCooldownErrorModel(err error, requestedModel string) error {
 	if !errors.As(err, &cooldownErr) || cooldownErr == nil || cooldownErr.model != "" {
 		return err
 	}
-	return newModelCooldownErrorForCandidates(
-		requestedModel,
-		cooldownErr.provider,
-		cooldownErr.resetIn,
-		cooldownErr.cause,
-		cooldownErr.claudeCooldown,
-		cooldownErr.claudeSignals,
-	)
+	restored := *cooldownErr
+	restored.model = requestedModel
+	return &restored
 }
 
 func latestUnauthorizedCandidateError(auths []*Auth) error {
@@ -2435,6 +2435,9 @@ func (m *Manager) pickNextLegacy(ctx context.Context, provider, model string, op
 		}
 		selected, errPick = selector.Pick(selectorCtx, provider, selectionArgForSelector(selector, model), opts, selectorAuths)
 		if errPick != nil {
+			m.mu.RLock()
+			errPick = markQuotaPressureUsageLimit(selector, errPick, candidates, model, time.Now())
+			m.mu.RUnlock()
 			if isAuthNotFoundError(errPick) {
 				if errAvailable != nil {
 					errPick = errAvailable
@@ -2951,6 +2954,9 @@ func (m *Manager) pickNextMixedLegacy(ctx context.Context, providers []string, m
 		}
 		selected, errPick = selector.Pick(selectorCtx, "mixed", selectionArgForSelector(selector, model), opts, selectorAuths)
 		if errPick != nil {
+			m.mu.RLock()
+			errPick = markQuotaPressureUsageLimit(selector, errPick, candidates, model, time.Now())
+			m.mu.RUnlock()
 			if isAuthNotFoundError(errPick) {
 				if errAvailable != nil {
 					errPick = errAvailable

@@ -215,6 +215,17 @@ func unwrapExecutionBoundaryError(err error) error {
 
 func roundPickFailureError(lastErr, upstreamErr, errPick error) error {
 	preferred := preferredExecutionAttemptError(lastErr, upstreamErr)
+	// When every remaining non-Claude credential is out of quota, an earlier retryable error would
+	// carry the pool's Retry-After without usage_limit_reached and make Codex sleep instead of stopping.
+	var cooldown *modelCooldownError
+	if errors.As(errPick, &cooldown) && cooldown != nil && cooldown.usageLimit && !cooldown.claudeCooldown &&
+		!errors.Is(lastErr, context.Canceled) && !errors.Is(lastErr, context.DeadlineExceeded) && !isSessionAffinityRetryError(lastErr) {
+		marked := *cooldown
+		if preferred != nil {
+			marked.cause = preferred
+		}
+		return &marked
+	}
 	if isSchedulerRejectError(errPick) {
 		return markRoundEndedBySchedulerReject(preferred)
 	}

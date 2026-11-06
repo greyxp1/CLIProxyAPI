@@ -755,6 +755,7 @@ func (s *authScheduler) mixedUnavailableErrorLocked(providers []string, model st
 	var earliestClaudeTime time.Time
 	var earliestClaudeID string
 	var earliestClaudeSignals map[string]string
+	usageLimit := true
 
 	for _, providerKey := range providers {
 		providerState := s.providers[providerKey]
@@ -773,6 +774,7 @@ func (s *authScheduler) mixedUnavailableErrorLocked(providers []string, model st
 			earliest = localEarliest
 		}
 		if localTotal > 0 {
+			usageLimit = usageLimit && shard.allCredentialQuotaLocked(now, predicate)
 			localClaude, localClaudeEarliest, localClaudeID, localSignals := shard.claudeCooldownSummaryLocked(providerKey, model, now, predicate)
 			if !localClaude {
 				allClaude = false
@@ -820,7 +822,9 @@ func (s *authScheduler) mixedUnavailableErrorLocked(providers []string, model st
 		if allClaude {
 			claudeSignals = earliestClaudeSignals
 		}
-		return newModelCooldownErrorForCandidates(model, "", resetIn, lastCandidateErr, allClaude, claudeSignals)
+		cooldownErr := newModelCooldownErrorForCandidates(model, "", resetIn, lastCandidateErr, allClaude, claudeSignals)
+		cooldownErr.usageLimit = usageLimit
+		return cooldownErr
 	}
 	if unauthorizedCount == total {
 		terminalCause := latestAuthErr
@@ -1572,7 +1576,9 @@ func (m *modelScheduler) unavailableErrorLocked(provider, model string, predicat
 			resetIn = 0
 		}
 		claudeCooldown, _, _, claudeSignals := m.claudeCooldownSummaryLocked(provider, model, now, predicate)
-		return newModelCooldownErrorForCandidates(model, providerForError, resetIn, lastCandidateErr, claudeCooldown, claudeSignals)
+		cooldownErr := newModelCooldownErrorForCandidates(model, providerForError, resetIn, lastCandidateErr, claudeCooldown, claudeSignals)
+		cooldownErr.usageLimit = m.allCredentialQuotaLocked(now, predicate)
+		return cooldownErr
 	}
 	if unauthorizedCount == total {
 		terminalCause := authErr
@@ -1686,6 +1692,23 @@ func (m *modelScheduler) availabilitySummaryLocked(predicate func(*scheduledAuth
 		}
 	}
 	return total, cooldownCount, unauthorizedCount, earliest
+}
+
+func (m *modelScheduler) allCredentialQuotaLocked(now time.Time, predicate func(*scheduledAuth) bool) bool {
+	if m == nil {
+		return false
+	}
+	auths := make([]*Auth, 0, len(m.entries))
+	for _, entry := range m.entries {
+		if predicate != nil && !predicate(entry) {
+			continue
+		}
+		if entry == nil {
+			return false
+		}
+		auths = append(auths, entry.auth)
+	}
+	return allCredentialQuotaActive(auths, now)
 }
 
 func (m *modelScheduler) claudeCooldownSummaryLocked(fallbackProvider, model string, now time.Time, predicate func(*scheduledAuth) bool) (bool, time.Time, string, map[string]string) {

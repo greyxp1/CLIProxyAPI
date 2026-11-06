@@ -110,6 +110,9 @@ type modelCooldownError struct {
 	cause          error
 	claudeCooldown bool
 	claudeSignals  map[string]string
+	// usageLimit marks that every candidate is in a credential-wide quota
+	// window rather than a transient rate-limit backoff.
+	usageLimit bool
 }
 
 // NewModelCooldownError creates an error representing model-level cooldown.
@@ -182,6 +185,13 @@ func (e *modelCooldownError) Error() string {
 	}
 	if e.provider != "" {
 		errorBody["provider"] = e.provider
+	}
+	if e.usageLimit {
+		// Codex treats a 429 as final only for this type and otherwise sleeps
+		// for the whole Retry-After.
+		errorBody["type"] = "usage_limit_reached"
+		errorBody["resets_at"] = time.Now().Unix() + int64(resetSeconds)
+		errorBody["resets_in_seconds"] = resetSeconds
 	}
 	if e.cause != nil {
 		if causeText := ExtractUpstreamErrorSummary(e.cause.Error()); causeText != "" {
@@ -798,6 +808,17 @@ func claudeCooldownMetadataForAuths(ctx context.Context, auths []*Auth, modelFor
 	return true, earliestSignals
 }
 
+// allCredentialQuotaActive reports whether every auth is in a live
+// credential-wide quota window. Transient rate limits only cool single models.
+func allCredentialQuotaActive(auths []*Auth, now time.Time) bool {
+	for _, auth := range auths {
+		if auth == nil || !auth.Quota.Exceeded || auth.Quota.Reason != "credential_quota" || !auth.Quota.NextRecoverAt.After(now) {
+			return false
+		}
+	}
+	return len(auths) > 0
+}
+
 func authPriority(auth *Auth) int {
 	if auth == nil || auth.Attributes == nil {
 		return 0
@@ -996,7 +1017,9 @@ func getAvailableAuthsWithPriorityModeForRequest(ctx context.Context, auths []*A
 			claudeCooldown, claudeSignals := claudeCooldownMetadataForAuths(ctx, auths, func(*Auth) string {
 				return model
 			}, now, clientHeaders...)
-			return nil, newModelCooldownErrorForCandidates(model, providerForError, resetIn, nil, claudeCooldown, claudeSignals)
+			cooldownErr := newModelCooldownErrorForCandidates(model, providerForError, resetIn, nil, claudeCooldown, claudeSignals)
+			cooldownErr.usageLimit = allCredentialQuotaActive(auths, now)
+			return nil, cooldownErr
 		}
 		return nil, newAuthUnavailableError(earliest, now)
 	}
@@ -1680,7 +1703,7 @@ func (s *SessionAffinitySelector) Pick(ctx context.Context, provider, model stri
 		availabilityCandidates = positiveWeightAuths(auths)
 	}
 	if primaryID == "" {
-		fallbackAuths, errAvailable := getSelectorAvailableAuths(ctx, availabilityCandidates, provider, model, now)
+		fallbackAuths, errAvailable := s.availableFallbackAuths(ctx, availabilityCandidates, provider, model, now)
 		if errAvailable != nil {
 			return nil, errAvailable
 		}
@@ -1694,7 +1717,7 @@ func (s *SessionAffinitySelector) Pick(ctx context.Context, provider, model stri
 	if err != nil && !s.rebindOnNever {
 		return nil, err
 	}
-	fallbackAuths := highestPriorityAuths(available)
+	fallbackAuths := s.fallbackPriorityAuths(available)
 
 	modelKey := canonicalModelKey(model)
 	cacheKey := provider + "::" + primaryID + "::" + modelKey
@@ -1955,7 +1978,7 @@ func (s *SessionAffinitySelector) pickLCP(ctx context.Context, provider, model s
 	if errAvailable != nil {
 		return nil, true, errAvailable
 	}
-	fallbackAuths := highestPriorityAuths(available)
+	fallbackAuths := s.fallbackPriorityAuths(available)
 	auth, errPick := s.pickWithAffinityReservation(ctx, provider, model, opts, fallbackAuths, nil, reservation)
 	if errPick != nil {
 		return nil, true, errPick
